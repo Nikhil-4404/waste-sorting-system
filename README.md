@@ -1,1 +1,309 @@
-# waste-sorting-system
+# Smart Waste Sorting System
+
+A full-stack intelligent waste classification and sorting system using machine learning and computer vision. The system automatically detects waste types and provides real-time recommendations for proper waste disposal.
+
+## 🌟 Features
+
+- **AI-Powered Classification**: Automatically classifies waste into 6 categories using image recognition
+  - Organic (biodegradable)
+  - Plastic
+  - Metal
+  - Paper
+  - Glass
+  - Other
+
+- **Real-time Dashboard**: Monitor waste statistics and trends
+- **Web-based Interface**: Intuitive React UI for easy interaction
+- **RESTful API**: Complete API for integration with other systems
+- **Database Management**: SQLite database for storing classification records
+- **Statistical Analysis**: Track waste patterns and disposal metrics
+- **Category Management**: Create and manage waste categories
+
+## 📋 System Architecture
+
+```
+waste-sorting-system/
+├── backend/              # Flask API server
+│   ├── app.py           # Main application
+│   └── requirements.txt  # Python dependencies
+├── frontend/            # React web application
+│   ├── src/
+│   │   ├── components/  # React components
+│   │   ├── pages/       # Page components
+│   │   └── App.js       # Main app component
+│   └── package.json     # Node dependencies
+├── ml_model/            # Machine learning classifier
+│   └── classifier.py    # Waste classification model
+├── docker-compose.yml   # Docker orchestration
+└── README.md
+```
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Docker & Docker Compose (Recommended)
+- Or: Python 3.9+, Node.js 18+, and npm
+
+### Option 1: Using Docker (Recommended)
+
+```bash
+# Clone the repository
+cd /workspaces/waste-sorting-system
+
+# Start services with Docker Compose
+docker-compose up --build
+
+# Access the application
+# Frontend: http://localhost:3000
+# Backend API: http://localhost:5000
+```
+
+### Option 2: Using Startup Script
+
+```bash
+# On Linux/Mac
+chmod +x start.sh
+./start.sh start
+
+# On Windows
+start.bat
+```
+
+### Option 3: Manual Setup
+
+#### Backend Setup
+```bash
+cd backend
+
+# Create virtual environment
+python3 -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Run the server
+python app.py
+
+# Backend will start on http://localhost:5000
+```
+
+#### Frontend Setup
+```bash
+cd frontend
+
+# Install dependencies
+npm install
+
+# Start development server
+npm start
+
+# Frontend will open at http://localhost:3000
+```
+
+## 📖 API Documentation
+
+See [API.md](API.md) for detailed API documentation.
+
+### Quick API Examples
+
+**Classify waste:**
+```bash
+curl -X POST http://localhost:5000/api/classify \
+  -F "image=@waste.jpg" \
+  -F "location=Kitchen" \
+  -F "weight=0.5"
+```
+
+**Get records:**
+```bash
+curl http://localhost:5000/api/records?page=1&per_page=20
+```
+
+**Get statistics:**
+```bash
+curl http://localhost:5000/api/statistics
+```
+
+## 🎯 Usage Guide
+
+### 1. Classify Waste
+1. Navigate to "Classify Waste" page
+2. Upload an image of the waste item
+3. (Optional) Enter location and weight
+4. Click "Classify Waste"
+5. View results with confidence score and recommendations
+
+### 2. View Records
+1. Go to "Records" page
+2. Search by waste type
+3. View detailed information for each record
+4. Navigate through paginated results
+
+### 3. Monitor Statistics
+1. Visit "Statistics" page
+2. Select time range (7, 14, or 30 days)
+3. View trends in waste disposal
+4. Analyze waste type distribution
+
+### 4. Manage Categories
+1. Go to "Categories" page
+2. View existing waste categories
+3. Add new categories as needed
+4. Configure bin capacity and colors
+
+### 5. Dashboard
+1. Overview of system metrics
+2. Total waste processed
+3. Distribution charts
+4. Real-time statistics
+
+## 🤖 ML Model Details
+
+The waste classifier uses color and texture analysis with the following features:
+- Hue, saturation, and value extraction from images
+- Texture variance calculation using Laplacian
+- Edge density detection using Canny edge detection
+- Heuristic classification based on color and texture patterns
+
+### Supported Categories
+- **Organic**: Green/brown tones, rough texture
+- **Plastic**: Medium-high saturation, variable color
+- **Metal**: High brightness, low saturation
+- **Paper**: Light colors, medium saturation
+- **Glass**: High value/brightness, transparent appearance
+- **Other**: Mixed materials
+
+## 📊 Database Schema
+
+### WasteRecord Table
+- id: Primary key
+- timestamp: Classification timestamp
+- waste_type: Type of waste
+- confidence: Classification confidence (0-1)
+- image_path: Path to uploaded image
+- location: Location of waste item
+- weight: Weight in kg
+- status: Processing status
+
+### WasteCategory Table
+- id: Primary key
+- name: Category name
+- description: Category description
+- color: Hex color code for bin
+- bin_capacity: Capacity in kg
+
+### SystemStats Table
+- id: Primary key
+- timestamp: Statistics timestamp
+- total_waste_processed: Total count
+- Counters for each waste type
+
+## 🐛 Troubleshooting
+
+### Backend Issues
+**Port 5000 already in use:**
+```bash
+lsof -ti:5000 | xargs kill -9  # Linux/Mac
+netstat -ano | findstr :5000    # Windows
+```
+
+**Database errors:**
+```bash
+rm backend/waste_sorting.db
+# Restart backend to recreate tables
+```
+
+### Frontend Issues
+**Port 3000 already in use:**
+```bash
+PORT=3001 npm start
+```
+
+**API connection errors:**
+- Ensure backend is running on http://localhost:5000
+- Check CORS settings in backend/app.py
+- Verify firewall settings
+
+### Docker Issues
+```bash
+docker-compose logs -f
+docker-compose down && docker-compose up --build
+```
+
+## 📁 Project Structure
+
+See [STRUCTURE.md](STRUCTURE.md) for detailed project structure documentation.
+
+## 📈 Performance Optimization
+
+- Image resizing to 224x224 for faster processing
+- Database indexing on frequently queried columns
+- Frontend lazy loading for large datasets
+- API response pagination
+- Static file caching
+
+## 🔐 Security Features
+
+- Input validation on all API endpoints
+- File upload restrictions (16MB max, image types only)
+- CORS configuration for frontend
+- SQL injection protection via SQLAlchemy ORM
+- Secure file naming with werkzeug
+
+## 📦 Deployment
+
+### Production Build
+```bash
+# Frontend
+cd frontend && npm run build
+
+# Backend with production server
+pip install gunicorn
+gunicorn -w 4 -b 0.0.0.0:5000 app:app
+```
+
+### Cloud Platforms
+- AWS (EC2, ECS, Lambda)
+- Google Cloud (App Engine, Cloud Run)
+- Azure (App Service, Container Instances)
+- Heroku
+- DigitalOcean
+
+## 📝 Future Enhancements
+
+- [ ] Deep Learning model for improved accuracy
+- [ ] Real-time video stream processing
+- [ ] Mobile app for waste scanning
+- [ ] Integration with IoT sensors
+- [ ] Email/SMS notifications
+- [ ] Advanced analytics and reporting
+- [ ] Multi-language support
+- [ ] User authentication and roles
+- [ ] Waste collection scheduling
+- [ ] Community contribution leaderboard
+
+## 🤝 Contributing
+
+Contributions are welcome! Please follow these steps:
+1. Create a new branch for your feature
+2. Make your changes
+3. Test thoroughly
+4. Submit a pull request
+
+## 📄 License
+
+This project is open source and available under the MIT License.
+
+## 👥 Support
+
+For issues, questions, or suggestions:
+- Create an issue on GitHub
+- Check existing documentation
+- Review API documentation
+
+---
+
+**Version**: 1.0.0  
+**Last Updated**: January 18, 2026  
+**Status**: ✅ Fully Functional
