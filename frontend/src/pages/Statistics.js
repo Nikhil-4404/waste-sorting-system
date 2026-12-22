@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetchJson } from '../config/api';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
 function Statistics() {
@@ -8,26 +9,28 @@ function Statistics() {
   const [days, setDays] = useState(7);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fetchStatistics = async () => {
+      try {
+        setLoading(true);
+        setError(null);
+
+        const data = await apiFetchJson(`/api/statistics/history?days=${days}`, { signal }, 'Failed to fetch statistics');
+        if (signal.aborted) return;
+        if (data == null) throw new Error('Failed to fetch statistics');
+        setHistory(data);
+      } catch (error) {
+        if (signal.aborted || error.name === 'AbortError') return;
+        setError(error.message);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+
     fetchStatistics();
+    return () => controller.abort();
   }, [days]);
-
-  const fetchStatistics = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const response = await fetch(`http://localhost:5000/api/statistics/history?days=${days}`);
-      if (!response.ok) throw new Error('Failed to fetch statistics');
-
-      const data = await response.json();
-      setHistory(data);
-    } catch (error) {
-      console.error('Error fetching statistics:', error);
-      setError(error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   return (
     <div>
@@ -62,6 +65,13 @@ function Statistics() {
         </div>
       ) : (
         <>
+          {!error && history.length === 0 && (
+            <div className="card empty-state">
+              <div className="empty-state-title">No Statistics Yet</div>
+              <div className="empty-state-text">Classify waste items to see trends here</div>
+            </div>
+          )}
+
           {/* Total Waste Processed Chart */}
           {history.length > 0 && (
             <div className="card">
@@ -110,7 +120,7 @@ function Statistics() {
                   <Bar dataKey="plastic_count" stackId="a" fill="#FFD700" name="Plastic" />
                   <Bar dataKey="metal_count" stackId="a" fill="#FFA500" name="Metal" />
                   <Bar dataKey="paper_count" stackId="a" fill="#4169E1" name="Paper" />
-                  <Bar dataKey="glass_count" stackId="a" fill="#E0FFFF" name="Glass" />
+                  <Bar dataKey="glass_count" stackId="a" fill="#0284c7" name="Glass" />
                   <Bar dataKey="other_count" stackId="a" fill="#808080" name="Other" />
                 </BarChart>
               </ResponsiveContainer>

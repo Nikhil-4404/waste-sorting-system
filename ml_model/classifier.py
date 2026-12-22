@@ -1,13 +1,17 @@
 """
 ML Classifier for Waste Sorting System
-Uses pre-trained model for waste classification
+Uses color and texture heuristics for waste classification
 """
+
+import io
+import warnings
 
 import numpy as np
 import cv2
 from PIL import Image
-import os
-from pathlib import Path
+
+MAX_IMAGE_PIXELS = 40_000_000
+MAX_IMAGE_DIMENSION = 10_000
 
 
 class WasteClassifier:
@@ -39,7 +43,6 @@ class WasteClassifier:
         # For demonstration, we'll use a simple color-based and feature-based classifier
         # In production, this would load a trained deep learning model
         self.model = None
-        print("Waste Classifier initialized")
     
     def classify_image(self, image_path):
         """
@@ -52,25 +55,25 @@ class WasteClassifier:
             tuple: (waste_type, confidence, details)
         """
         try:
-            # Load and preprocess image
-            image = cv2.imread(image_path)
-            if image is None:
-                raise ValueError(f"Could not load image: {image_path}")
-            
-            # Resize for processing
-            image_resized = cv2.resize(image, (224, 224))
-            
-            # Extract features
-            features = self.extract_features(image_resized)
-            
-            # Classify based on features
-            waste_type, confidence, details = self.classify_features(features, image_resized)
-            
-            return waste_type, confidence, details
-            
-        except Exception as e:
-            print(f"Error in classification: {str(e)}")
-            return 'other', 0.5, {'error': str(e)}
+            data = np.fromfile(str(image_path), dtype=np.uint8)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(data.tobytes())) as img:
+                    width, height = img.size
+            if (not 0 < width <= MAX_IMAGE_DIMENSION
+                    or not 0 < height <= MAX_IMAGE_DIMENSION
+                    or width * height > MAX_IMAGE_PIXELS):
+                raise ValueError("Image dimensions out of range")
+            image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning,
+                OSError, ValueError, cv2.error) as exc:
+            raise ValueError("Invalid or unreadable image file") from exc
+        if image is None or image.size == 0:
+            raise ValueError("Invalid or unreadable image file")
+
+        image_resized = cv2.resize(image, (224, 224))
+        features = self.extract_features(image_resized)
+        return self.classify_features(features, image_resized)
     
     def extract_features(self, image):
         """
@@ -81,7 +84,7 @@ class WasteClassifier:
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         
         # Calculate color histogram
-        hist_h = cv2.calcHist([hsv], [0], None, [256], [0, 256])
+        hist_h = cv2.calcHist([hsv], [0], None, [180], [0, 180])
         hist_s = cv2.calcHist([hsv], [1], None, [256], [0, 256])
         hist_v = cv2.calcHist([hsv], [2], None, [256], [0, 256])
         
@@ -97,7 +100,7 @@ class WasteClassifier:
         
         # Edge detection
         edges = cv2.Canny(gray, 100, 200)
-        edge_density = np.sum(edges) / edges.size
+        edge_density = float(np.count_nonzero(edges)) / float(edges.size)
         
         features = {
             'hue': dominant_hue,
@@ -177,27 +180,7 @@ class WasteClassifier:
         if total_score == 0:
             scores['other'] = 1.0
         else:
-            for key in scores:
-                scores[key] = scores[key] / total_score if total_score > 0 else 0
-        
-        # Add randomness for variation (simulate model uncertainty)
-        # In production, this would come from actual model confidence
-        noise = {
-            'organic': np.random.normal(0, 0.05),
-            'plastic': np.random.normal(0, 0.05),
-            'metal': np.random.normal(0, 0.05),
-            'paper': np.random.normal(0, 0.05),
-            'glass': np.random.normal(0, 0.05),
-            'other': np.random.normal(0, 0.05)
-        }
-        
-        for key in scores:
-            scores[key] = max(0, min(1, scores[key] + noise[key]))
-        
-        # Renormalize
-        total = sum(scores.values())
-        if total > 0:
-            scores = {k: v / total for k, v in scores.items()}
+            scores = {key: score / total_score for key, score in scores.items()}
         
         # Get top prediction
         waste_type = max(scores, key=scores.get)

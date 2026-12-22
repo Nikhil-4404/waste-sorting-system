@@ -22,6 +22,7 @@ body {
 }
 
 .app-container {
+  position: relative;
   display: flex;
   flex: 1;
   overflow: hidden;
@@ -95,6 +96,11 @@ body {
   padding: 20px 0;
   overflow-y: auto;
   transition: transform 0.3s ease;
+}
+
+.sidebar a {
+  text-decoration: none;
+  color: inherit;
 }
 
 .sidebar.closed {
@@ -172,6 +178,27 @@ body {
 }
 
 /* Form Styles */
+.dropzone {
+  border: 2px dashed #d1d5db;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 15px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: #f9fafb;
+}
+
+.dropzone > * {
+  pointer-events: none;
+}
+
+.dropzone:focus-visible,
+.dropzone-active {
+  border-color: #667eea;
+  background: #f0f4ff;
+}
+
 .form-group {
   margin-bottom: 15px;
 }
@@ -323,6 +350,21 @@ body {
 .badge-glass {
   background: #e0f2fe;
   color: #0c4a6e;
+}
+
+.badge-pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.badge-processed {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.badge-sorted {
+  background: #d1fae5;
+  color: #065f46;
 }
 
 .badge-other {

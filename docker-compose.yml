@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   backend:
     build:
@@ -8,13 +6,15 @@ services:
     ports:
       - "5000:5000"
     volumes:
-      - ./backend:/app
+      - ./backend:/app/backend
       - ./ml_model:/app/ml_model
       - ./uploads:/app/uploads
+      - backend-data:/app/data
     environment:
-      - FLASK_ENV=development
-      - FLASK_APP=app.py
-    command: python app.py
+      - DATABASE_URL=sqlite:////app/data/waste_sorting.db
+      - UPLOAD_FOLDER=/app/uploads
+      - FLASK_DEBUG=0
+    command: python -m backend.app
     networks:
       - waste-sorting
 
@@ -32,7 +32,10 @@ services:
     networks:
       - waste-sorting
     environment:
-      - REACT_APP_API_URL=http://backend:5000
+      - REACT_APP_API_URL=http://localhost:5000
+
+volumes:
+  backend-data:
 
 networks:
   waste-sorting:

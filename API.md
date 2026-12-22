@@ -36,32 +36,28 @@ Check if the API is running.
 
 **POST** `/classify`
 
-Classify a waste item from an uploaded image.
+Send `multipart/form-data` with a maximum total request size of 16 MB (16 x 1024 x 1024 bytes), including form overhead.
 
-**Request:**
-```
-Content-Type: multipart/form-data
+- `image` (required) must be a readable image with extension `png`, `jpg`, `jpeg`, `webp`, `bmp` or `gif`.
+- `location` is optional and limited to 100 characters after trimming. Missing or blank values default to `Unknown`.
+- `weight` is optional and must be a finite, non-negative number in kilograms. Missing, empty or whitespace-only input becomes `null`.
 
-Parameters:
-- image (file, required): Image file (PNG, JPG, up to 16MB)
-- location (string, optional): Where the waste was found
-- weight (number, optional): Weight in kilograms
-```
+The same image produces deterministic scores, classification and recommendations. Each successful upload creates a new pending record with its own ID and timestamp.
 
 **Response (200 OK):**
 ```json
 {
   "record_id": 1,
   "waste_type": "plastic",
-  "confidence": 0.92,
+  "confidence": 0.5833333333333334,
   "details": {
     "all_scores": {
-      "organic": 0.05,
-      "plastic": 0.92,
-      "metal": 0.01,
-      "paper": 0.01,
-      "glass": 0.01,
-      "other": 0.00
+      "organic": 0,
+      "plastic": 0.5833333333333334,
+      "metal": 0.16666666666666669,
+      "paper": 0,
+      "glass": 0.25,
+      "other": 0
     },
     "hue": 120,
     "saturation": 180,
@@ -80,18 +76,7 @@ Parameters:
 }
 ```
 
-**Error Responses:**
-```json
-// 400 Bad Request
-{
-  "error": "No image provided"
-}
-
-// 500 Internal Server Error
-{
-  "error": "Classification error message"
-}
-```
+Invalid fields, missing files and unsupported extensions return `400`. Invalid or unreadable image data returns `400 {"error": "Invalid or unreadable image file"}`. Oversized requests return `413`. Unexpected failures return a sanitized `500 {"error": "Internal server error"}`.
 
 ---
 
@@ -99,11 +84,14 @@ Parameters:
 
 **GET** `/records?page=1&per_page=20`
 
-Retrieve paginated waste records.
+Records are ordered by `timestamp DESC, id DESC`. All query parameters are optional.
 
-**Query Parameters:**
-- `page` (int, optional): Page number (default: 1)
-- `per_page` (int, optional): Records per page (default: 20, max: 100)
+- `page` defaults to 1. Integers below 1 become 1.
+- `per_page` defaults to 20. Integers are clamped to 1..100.
+- `waste_type` matches a case-insensitive substring of up to 50 characters after trimming. SQL wildcards `%` and `_` are escaped and match literally.
+- `status` matches `pending`, `processed` or `sorted` case-insensitively.
+
+Blank filters are ignored. Non-integer pagination values, an overlong waste type or an invalid status return `400`.
 
 **Response (200 OK):**
 ```json
@@ -122,7 +110,6 @@ Retrieve paginated waste records.
       "weight": 0.5,
       "status": "pending"
     }
-    // ... more records
   ]
 }
 ```
@@ -155,7 +142,7 @@ Retrieve a specific waste record by ID.
 **Error Response (404 Not Found):**
 ```json
 {
-  "error": "Record not found"
+  "error": "Resource not found"
 }
 ```
 
@@ -165,7 +152,7 @@ Retrieve a specific waste record by ID.
 
 **PUT** `/records/<id>/status`
 
-Update the status of a waste record.
+Send a JSON object with a valid lowercase `status`. A missing record returns `404 {"error": "Resource not found"}`. For an existing record, malformed JSON, a non-object body or a missing or invalid status returns `400 {"error": "Invalid status"}`.
 
 **Path Parameters:**
 - `id` (int, required): Record ID
@@ -221,7 +208,6 @@ Retrieve all waste categories.
     "color": "#FFD700",
     "bin_capacity": 50.0
   }
-  // ... more categories
 ]
 ```
 
@@ -231,7 +217,12 @@ Retrieve all waste categories.
 
 **POST** `/categories`
 
-Create a new waste category.
+Send a JSON object with these fields.
+
+- `name` is required and must be a string of 1..50 characters after trimming.
+- `description` may be omitted, `null` or a string of at most 200 characters.
+- `color` must be a six-digit hex color (`#RRGGBB`) and defaults to `#808080`.
+- `bin_capacity` may be omitted, `null` or a finite, non-negative JSON number.
 
 **Request Body:**
 ```json
@@ -254,12 +245,7 @@ Create a new waste category.
 }
 ```
 
-**Error Response (400 Bad Request):**
-```json
-{
-  "error": "Invalid request data"
-}
-```
+Invalid JSON or fields return `400`. A duplicate name returns `409 {"error": "Category already exists"}`.
 
 ---
 
@@ -284,10 +270,19 @@ Retrieve current system statistics.
 }
 ```
 
-**Error Response (404 Not Found):**
+Before the first snapshot, the API returns `200 OK` with zero counts.
+
 ```json
 {
-  "error": "No statistics available"
+  "id": null,
+  "timestamp": null,
+  "total_waste_processed": 0,
+  "organic_count": 0,
+  "plastic_count": 0,
+  "metal_count": 0,
+  "paper_count": 0,
+  "glass_count": 0,
+  "other_count": 0
 }
 ```
 
@@ -297,10 +292,9 @@ Retrieve current system statistics.
 
 **GET** `/statistics/history?days=7`
 
-Retrieve historical statistics data.
+Returns cumulative snapshots in chronological order, one per UTC day with classification activity. Days without activity are omitted. Counts include earlier days.
 
-**Query Parameters:**
-- `days` (int, optional): Number of days to retrieve (default: 7)
+The optional `days` parameter defaults to 7 and includes today (UTC). Integers are clamped to 1..365. Non-integers return `400 {"error": "days must be an integer"}`.
 
 **Response (200 OK):**
 ```json
@@ -315,8 +309,7 @@ Retrieve historical statistics data.
     "paper_count": 25,
     "glass_count": 10,
     "other_count": 0
-  },
-  // ... more data points
+  }
 ]
 ```
 
@@ -364,28 +357,15 @@ Get the count of waste items classified by type.
 
 ## Error Handling
 
-### Common Error Responses
+Validation errors return `400` with a JSON `error` string specific to the failing field. Unexpected failures hide internal details.
 
-**400 Bad Request:**
-```json
-{
-  "error": "Invalid request parameters"
-}
-```
-
-**404 Not Found:**
-```json
-{
-  "error": "Resource not found"
-}
-```
-
-**500 Internal Server Error:**
-```json
-{
-  "error": "Internal server error occurred"
-}
-```
+| HTTP status | JSON response |
+| --- | --- |
+| 404 | `{"error": "Resource not found"}` |
+| 405 | `{"error": "Method not allowed"}` |
+| 409 | `{"error": "Category already exists"}` |
+| 413 | `{"error": "Uploaded file exceeds the 16MB size limit"}` |
+| 500 | `{"error": "Internal server error"}` |
 
 ---
 
@@ -397,6 +377,9 @@ Get the count of waste items classified by type.
 | 201 | Created |
 | 400 | Bad Request |
 | 404 | Not Found |
+| 405 | Method Not Allowed |
+| 409 | Conflict |
+| 413 | Payload Too Large |
 | 500 | Internal Server Error |
 
 ---
@@ -411,9 +394,7 @@ Currently no rate limiting is implemented. Add in production:
 
 ## Caching Headers
 
-- Dashboard data: 5 minutes cache
-- Categories: 1 hour cache
-- Historical statistics: 1 hour cache
+The API sets no explicit cache lifetimes for these endpoints.
 
 ---
 
@@ -431,7 +412,7 @@ curl -X POST http://localhost:5000/api/classify \
 
 **Get records:**
 ```bash
-curl http://localhost:5000/api/records?page=1&per_page=20
+curl "http://localhost:5000/api/records?page=1&per_page=20"
 ```
 
 **Update status:**
