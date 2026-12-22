@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetchJson } from '../config/api';
 import { Search, Trash2 } from 'lucide-react';
 
 function Records() {
@@ -8,40 +9,48 @@ function Records() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [searchType, setSearchType] = useState('');
+  const wasteType = searchType.trim();
+
+  function updateSearch(value) {
+    setSearchType(value);
+    setPage(1);
+  }
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fetchRecords = async () => {
+      try {
+        setLoading(true);
+        setError(null);
+
+        const params = new URLSearchParams({ page, per_page: 20 });
+        if (wasteType) params.set('waste_type', wasteType);
+        const data = await apiFetchJson(`/api/records?${params}`, { signal }, 'Failed to fetch records');
+        if (signal.aborted) return;
+        if (data == null) throw new Error('Failed to fetch records');
+        setRecords(data.records || []);
+        setTotalPages(data.pages || 1);
+      } catch (error) {
+        if (signal.aborted || error.name === 'AbortError') return;
+        setRecords([]);
+        setTotalPages(1);
+        setError(error.message);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+
     fetchRecords();
-  }, [page]);
-
-  const fetchRecords = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const response = await fetch(`http://localhost:5000/api/records?page=${page}&per_page=20`);
-      if (!response.ok) throw new Error('Failed to fetch records');
-
-      const data = await response.json();
-      setRecords(data.records || []);
-      setTotalPages(data.pages || 1);
-    } catch (error) {
-      console.error('Error fetching records:', error);
-      setError(error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const filteredRecords = searchType
-    ? records.filter(r => r.waste_type.toLowerCase().includes(searchType.toLowerCase()))
-    : records;
+    return () => controller.abort();
+  }, [page, wasteType]);
 
   const wasteColors = {
     organic: '#228B22',
     plastic: '#FFD700',
     metal: '#FFA500',
     paper: '#4169E1',
-    glass: '#E0FFFF',
+    glass: '#0284c7',
     other: '#808080'
   };
 
@@ -62,14 +71,15 @@ function Records() {
             <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af' }} />
             <input
               type="text"
+              name="waste_type"
               className="form-control"
               placeholder="Search by waste type..."
               value={searchType}
-              onChange={(e) => setSearchType(e.target.value)}
+              onChange={(e) => updateSearch(e.target.value)}
               style={{ paddingLeft: '40px' }}
             />
           </div>
-          <button className="btn btn-secondary" onClick={() => setSearchType('')}>
+          <button className="btn btn-secondary" onClick={() => updateSearch('')}>
             Clear
           </button>
         </div>
@@ -81,7 +91,7 @@ function Records() {
           <div className="loading">
             <div className="spinner"></div>
           </div>
-        ) : filteredRecords.length === 0 ? (
+        ) : records.length === 0 ? (
           <div className="empty-state">
             <Trash2 size={48} style={{ margin: '0 auto 15px', color: '#d1d5db' }} />
             <div className="empty-state-title">No Records Found</div>
@@ -102,44 +112,51 @@ function Records() {
                 </tr>
               </thead>
               <tbody>
-                {filteredRecords.map((record) => (
-                  <tr key={record.id}>
-                    <td>#{record.id}</td>
-                    <td>
-                      <span className={`badge badge-${record.waste_type}`}>
-                        {record.waste_type.charAt(0).toUpperCase() + record.waste_type.slice(1)}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        <div style={{
-                          width: '40px',
-                          height: '6px',
-                          backgroundColor: '#e5e7eb',
-                          borderRadius: '3px',
-                          overflow: 'hidden'
-                        }}>
+                {records.map((record) => {
+                  const type = record.waste_type || 'other';
+                  const confidence = Number(record.confidence ?? 0);
+                  const status = record.status || 'unknown';
+                  const badge = ['pending', 'processed', 'sorted'].includes(status) ? status : 'other';
+
+                  return (
+                    <tr key={record.id}>
+                      <td>#{record.id}</td>
+                      <td>
+                        <span className={`badge badge-${type}`}>
+                          {type.charAt(0).toUpperCase() + type.slice(1)}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                           <div style={{
-                            width: `${record.confidence * 100}%`,
-                            height: '100%',
-                            backgroundColor: wasteColors[record.waste_type] || '#808080'
-                          }}></div>
+                            width: '40px',
+                            height: '6px',
+                            backgroundColor: '#e5e7eb',
+                            borderRadius: '3px',
+                            overflow: 'hidden'
+                          }}>
+                            <div style={{
+                              width: `${confidence * 100}%`,
+                              height: '100%',
+                              backgroundColor: wasteColors[type] || '#808080'
+                            }}></div>
+                          </div>
+                          <span style={{ fontSize: '12px' }}>{(confidence * 100).toFixed(0)}%</span>
                         </div>
-                        <span style={{ fontSize: '12px' }}>{(record.confidence * 100).toFixed(0)}%</span>
-                      </div>
-                    </td>
-                    <td>{record.location || '-'}</td>
-                    <td>{record.weight || '-'}</td>
-                    <td>
-                      <span className={`badge badge-${record.status === 'processed' ? 'organic' : 'plastic'}`}>
-                        {record.status.charAt(0).toUpperCase() + record.status.slice(1)}
-                      </span>
-                    </td>
-                    <td style={{ fontSize: '12px' }}>
-                      {new Date(record.timestamp).toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>{record.location || '-'}</td>
+                      <td>{record.weight != null ? record.weight : '-'}</td>
+                      <td>
+                        <span className={`badge badge-${badge}`}>
+                          {status.charAt(0).toUpperCase() + status.slice(1)}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: '12px' }}>
+                        {new Date(record.timestamp).toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiUrl } from './config/api';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import './App.css';
 import Header from './components/Header';
@@ -15,11 +16,17 @@ function App() {
 
   useEffect(() => {
     // Check API health
+    let controller;
     const checkHealth = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       try {
-        const response = await fetch('http://localhost:5000/api/health');
+        const response = await fetch(apiUrl('/api/health'), { signal });
+        if (signal.aborted) return;
         setApiHealthy(response.ok);
       } catch (error) {
+        if (signal.aborted || error.name === 'AbortError') return;
         console.error('API health check failed:', error);
         setApiHealthy(false);
       }
@@ -27,7 +34,10 @@ function App() {
 
     checkHealth();
     const interval = setInterval(checkHealth, 30000); // Check every 30 seconds
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
   }, []);
 
   return (

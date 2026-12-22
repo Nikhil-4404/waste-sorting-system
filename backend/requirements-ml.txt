@@ -1,0 +1,6 @@
+# Optional legacy pins. The current runtime classifier imports none of these.
+# TensorFlow 2.15 supports Python 3.9-3.11. Use a separate environment.
+scikit-learn==1.3.2
+tensorflow==2.15.0
+keras==2.15.0
+requests==2.31.0

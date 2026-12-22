@@ -1,7 +1,14 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { apiFetchJson } from '../config/api';
 import { Upload, CheckCircle, AlertCircle } from 'lucide-react';
 
+const imageExtensions = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'];
+const maxImageSize = 16 * 1024 * 1024;
+
 function Classifier() {
+  const fileInputRef = useRef(null);
+  const readerRef = useRef(null);
+  const [dragging, setDragging] = useState(false);
   const [image, setImage] = useState(null);
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -10,15 +17,30 @@ function Classifier() {
   const [location, setLocation] = useState('');
   const [weight, setWeight] = useState('');
 
-  const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setImage(file);
-      const reader = new FileReader();
-      reader.onloadend = () => setPreview(reader.result);
-      reader.readAsDataURL(file);
-      setError(null);
+  const selectImage = (file) => {
+    if (!file || loading) return;
+
+    readerRef.current?.abort();
+    setPreview(null);
+    setResult(null);
+    const dot = file.name.lastIndexOf('.');
+    const extension = file.name.slice(dot + 1).toLowerCase();
+    const validExtension = dot > 0 && imageExtensions.includes(extension);
+    if (!validExtension || file.size > maxImageSize) {
+      setError(validExtension
+        ? 'Image must be 16MB or smaller.'
+        : 'Choose a PNG, JPG, JPEG, WEBP, BMP or GIF image.');
+      setImage(null);
+      fileInputRef.current.value = '';
+      return;
     }
+
+    setImage(file);
+    setError(null);
+    const reader = new FileReader();
+    readerRef.current = reader;
+    reader.onload = () => setPreview(reader.result);
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e) => {
@@ -37,21 +59,19 @@ function Classifier() {
       if (location) formData.append('location', location);
       if (weight) formData.append('weight', weight);
 
-      const response = await fetch('http://localhost:5000/api/classify', {
+      const data = await apiFetchJson('/api/classify', {
         method: 'POST',
         body: formData,
-      });
-
-      if (!response.ok) throw new Error('Classification failed');
-
-      const data = await response.json();
+      }, 'Classification failed');
+      if (data == null) throw new Error('Classification failed');
+      readerRef.current?.abort();
+      fileInputRef.current.value = '';
       setResult(data);
       setImage(null);
       setPreview(null);
       setLocation('');
       setWeight('');
     } catch (error) {
-      console.error('Error:', error);
       setError(error.message);
     } finally {
       setLoading(false);
@@ -63,7 +83,7 @@ function Classifier() {
     plastic: '#FFD700',
     metal: '#FFA500',
     paper: '#4169E1',
-    glass: '#E0FFFF',
+    glass: '#0284c7',
     other: '#808080'
   };
 
@@ -85,43 +105,52 @@ function Classifier() {
 
           <form onSubmit={handleSubmit}>
             {/* Image Preview */}
-            <div style={{
-              border: '2px dashed #d1d5db',
-              borderRadius: '8px',
-              padding: '20px',
-              textAlign: 'center',
-              marginBottom: '15px',
-              cursor: 'pointer',
-              backgroundColor: '#f9fafb'
-            }}>
+            <div
+              className={dragging ? 'dropzone dropzone-active' : 'dropzone'}
+              role="button"
+              tabIndex={0}
+              aria-disabled={loading}
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
+              onDragOver={(event) => {
+                event.preventDefault();
+                if (!loading) setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                selectImage(event.dataTransfer.files[0]);
+              }}
+            >
               {preview ? (
                 <div>
-                  <img src={preview} alt="Preview" style={{ maxHeight: '200px', marginBottom: '10px', borderRadius: '4px' }} />
+                  <img src={preview} alt="Preview" style={{ maxWidth: '100%', maxHeight: '200px', marginBottom: '10px', borderRadius: '4px' }} />
                   <p style={{ fontSize: '12px', color: '#6b7280' }}>Click to change image</p>
                 </div>
               ) : (
                 <div>
                   <Upload size={32} style={{ margin: '0 auto 10px', color: '#9ca3af' }} />
                   <p style={{ fontSize: '14px', color: '#6b7280' }}>Click to upload or drag and drop</p>
-                  <p style={{ fontSize: '12px', color: '#9ca3af' }}>PNG, JPG up to 16MB</p>
+                  <p style={{ fontSize: '12px', color: '#6b7280' }}>PNG, JPG, JPEG, WEBP, BMP or GIF up to 16MB</p>
                 </div>
               )}
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleImageChange}
-                style={{ display: 'none' }}
-                id="image-input"
-              />
+              {image && <p>{image.name}</p>}
             </div>
-            <label htmlFor="image-input" style={{ cursor: 'pointer' }}>
-              <div className="form-group">
-                <label className="form-label">Image File</label>
-                <div className="form-control" style={{ cursor: 'pointer', backgroundColor: '#f9fafb', textAlign: 'center', padding: '20px' }}>
-                  {image ? image.name : 'Choose file...'}
-                </div>
-              </div>
-            </label>
+            <input
+              ref={fileInputRef}
+              id="image-input"
+              type="file"
+              accept={imageExtensions.map(ext => '.' + ext).join(',')}
+              onChange={(event) => selectImage(event.target.files[0])}
+              disabled={loading}
+              hidden
+            />
 
             {/* Location Input */}
             <div className="form-group">
@@ -218,7 +247,7 @@ function Classifier() {
                 <p style={{ fontSize: '14px', marginBottom: '8px' }}>{result.recommendations.description}</p>
                 <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '5px' }}>Items:</p>
                 <ul style={{ fontSize: '13px', marginLeft: '20px', color: '#6b7280' }}>
-                  {result.recommendations.items.map((item, idx) => (
+                  {(result.recommendations.items || []).map((item, idx) => (
                     <li key={idx}>{item}</li>
                   ))}
                 </ul>

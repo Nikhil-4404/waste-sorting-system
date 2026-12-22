@@ -3,40 +3,52 @@ Smart Waste Sorting System - Backend API
 Flask-based REST API for waste classification and tracking
 """
 
+import logging
+import math
 import os
-import json
-from datetime import datetime
-from flask import Flask, request, jsonify
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from functools import cache
+from importlib.util import find_spec
+from pathlib import Path
+from uuid import uuid4
+
+from dotenv import load_dotenv
+from flask import Blueprint, Flask, current_app, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import IntegrityError
+from werkzeug.exceptions import HTTPException
+from werkzeug.local import LocalProxy
 from werkzeug.utils import secure_filename
-import logging
+
+BACKEND_DIR = Path(__file__).resolve().parent
+ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'}
+if find_spec('ml_model') is None:
+    sys.path.insert(0, str(BACKEND_DIR.parent))
+
+from ml_model.classifier import WasteClassifier
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Initialize Flask app
-app = Flask(__name__)
-CORS(app)
+db = SQLAlchemy()
+api = Blueprint('api', __name__)
+classifier = WasteClassifier()
 
-# Configuration
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///waste_sorting.db'
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
-app.config['UPLOAD_FOLDER'] = 'uploads'
 
-# Create upload folder if it doesn't exist
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+def utc_now():
+    """Return naive UTC for SQLite DateTime columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
-# Initialize database
-db = SQLAlchemy(app)
 
 # Database Models
 class WasteRecord(db.Model):
     """Model for storing waste classification records"""
     id = db.Column(db.Integer, primary_key=True)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    timestamp = db.Column(db.DateTime, default=utc_now)
     waste_type = db.Column(db.String(50), nullable=False)
     confidence = db.Column(db.Float, nullable=False)
     image_path = db.Column(db.String(200))
@@ -78,7 +90,7 @@ class WasteCategory(db.Model):
 class SystemStats(db.Model):
     """Model for system statistics"""
     id = db.Column(db.Integer, primary_key=True)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    timestamp = db.Column(db.DateTime, default=utc_now)
     total_waste_processed = db.Column(db.Float)
     organic_count = db.Column(db.Integer, default=0)
     plastic_count = db.Column(db.Integer, default=0)
@@ -86,12 +98,25 @@ class SystemStats(db.Model):
     paper_count = db.Column(db.Integer, default=0)
     glass_count = db.Column(db.Integer, default=0)
     other_count = db.Column(db.Integer, default=0)
-    
+
+    @classmethod
+    def empty(cls):
+        # SQLAlchemy column defaults only apply when the row is inserted.
+        return cls(
+            total_waste_processed=0,
+            organic_count=0,
+            plastic_count=0,
+            metal_count=0,
+            paper_count=0,
+            glass_count=0,
+            other_count=0,
+        )
+
     def to_dict(self):
         return {
             'id': self.id,
-            'timestamp': self.timestamp.isoformat(),
-            'total_waste_processed': self.total_waste_processed,
+            'timestamp': self.timestamp.isoformat() if self.timestamp else None,
+            'total_waste_processed': int(self.total_waste_processed or 0),
             'organic_count': self.organic_count,
             'plastic_count': self.plastic_count,
             'metal_count': self.metal_count,
@@ -101,51 +126,97 @@ class SystemStats(db.Model):
         }
 
 
-# Import ML model
-from ml_model.classifier import WasteClassifier
-
-# Initialize classifier
-classifier = WasteClassifier()
-
-
 # Routes
-@app.route('/api/health', methods=['GET'])
+@api.route('/api/health', methods=['GET'])
 def health_check():
     """Health check endpoint"""
     return jsonify({
         'status': 'healthy',
-        'timestamp': datetime.utcnow().isoformat(),
+        'timestamp': utc_now().isoformat(),
         'service': 'Smart Waste Sorting System'
     }), 200
 
 
-@app.route('/api/classify', methods=['POST'])
-def classify_waste():
-    """
-    Classify waste from uploaded image
-    Returns: waste type, confidence, and recommendations
-    """
+@api.app_errorhandler(404)
+def not_found(error):
+    return jsonify({'error': 'Resource not found'}), 404
+
+
+@api.app_errorhandler(405)
+def method_not_allowed(error):
+    return jsonify({'error': 'Method not allowed'}), 405
+
+
+@api.app_errorhandler(413)
+def upload_too_large(error):
+    return jsonify({'error': 'Uploaded file exceeds the 16MB size limit'}), 413
+
+
+@api.app_errorhandler(Exception)
+def internal_error(error):
+    if isinstance(error, HTTPException) and error.code != 500:
+        return error
+    logger.exception("Request failed")
+    db.session.rollback()
+    return jsonify({'error': 'Internal server error'}), 500
+
+
+def nonnegative_float(value):
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise ValueError
+    return number
+
+
+def remove_upload(filepath):
     try:
-        if 'image' not in request.files:
-            return jsonify({'error': 'No image provided'}), 400
-        
-        image_file = request.files['image']
-        if image_file.filename == '':
-            return jsonify({'error': 'No image selected'}), 400
-        
-        # Save uploaded image
-        filename = secure_filename(image_file.filename)
-        timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S_')
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], timestamp + filename)
-        image_file.save(filepath)
-        
-        # Classify waste
-        waste_type, confidence, details = classifier.classify_image(filepath)
-        
-        # Store record in database
-        location = request.form.get('location', 'Unknown')
-        weight = request.form.get('weight', type=float)
-        
+        os.remove(filepath)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Failed to remove upload %s", filepath)
+
+
+@api.route('/api/classify', methods=['POST'])
+def classify_waste():
+    """Classify an upload and persist its record and statistics together."""
+    image_file = request.files.get('image')
+    if image_file is None:
+        return jsonify({'error': 'No image provided'}), 400
+    if not image_file.filename:
+        return jsonify({'error': 'No image selected'}), 400
+
+    basename = image_file.filename.strip().replace('\\', '/').rsplit('/', 1)[-1]
+    stem, _, extension = basename.rpartition('.')
+    extension = extension.lower()
+    if not stem.strip() or extension not in ALLOWED_EXTENSIONS:
+        return jsonify({'error': 'Invalid image extension'}), 400
+
+    location = request.form.get('location', '').strip() or 'Unknown'
+    if len(location) > 100:
+        return jsonify({'error': 'Location must be at most 100 characters'}), 400
+    weight_raw = request.form.get('weight', '').strip()
+    try:
+        weight = nonnegative_float(weight_raw) if weight_raw else None
+    except ValueError:
+        return jsonify({'error': 'Weight must be a finite non-negative number'}), 400
+
+    timestamp = utc_now().strftime('%Y%m%d_%H%M%S')
+    stem = secure_filename(stem)[:80] or 'upload'
+    filename = f'{timestamp}_{uuid4().hex[:8]}_{stem}.{extension}'
+    filepath = os.path.join(current_app.config['UPLOAD_FOLDER'], filename)
+
+    # Exclusive creation keeps a name collision from overwriting an earlier upload.
+    upload = open(filepath, 'xb')
+    try:
+        with upload:
+            image_file.save(upload)
+        try:
+            waste_type, confidence, details = classifier.classify_image(filepath)
+        except ValueError:
+            remove_upload(filepath)
+            return jsonify({'error': 'Invalid or unreadable image file'}), 400
+
         record = WasteRecord(
             waste_type=waste_type,
             confidence=float(confidence),
@@ -155,145 +226,155 @@ def classify_waste():
             status='pending'
         )
         db.session.add(record)
-        db.session.commit()
-        
-        # Update statistics
-        update_statistics(waste_type)
-        
-        response = {
+        update_statistics(waste_type, commit=False)
+        db.session.flush()
+        response = jsonify({
             'record_id': record.id,
             'waste_type': waste_type,
             'confidence': float(confidence),
             'details': details,
             'recommendations': get_sorting_recommendations(waste_type),
             'timestamp': record.timestamp.isoformat()
-        }
-        
-        logger.info(f"Classified waste: {waste_type} (confidence: {confidence})")
-        return jsonify(response), 200
-        
-    except Exception as e:
-        logger.error(f"Classification error: {str(e)}")
-        return jsonify({'error': str(e)}), 500
+        })
+        db.session.commit()
+    except Exception:
+        remove_upload(filepath)
+        raise  # The app error handler rolls back and logs the failure.
+
+    return response, 200
 
 
-@app.route('/api/records', methods=['GET'])
+@api.route('/api/records', methods=['GET'])
 def get_records():
-    """Get all waste records with pagination"""
+    """Filter waste records by type substring and exact status before pagination."""
     try:
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        
-        records = WasteRecord.query.paginate(page=page, per_page=per_page)
-        
-        return jsonify({
-            'total': records.total,
-            'pages': records.pages,
-            'current_page': page,
-            'records': [r.to_dict() for r in records.items]
-        }), 200
-    except Exception as e:
-        logger.error(f"Error fetching records: {str(e)}")
-        return jsonify({'error': str(e)}), 500
+        page = max(1, int(request.args.get('page', 1)))
+        per_page = min(100, max(1, int(request.args.get('per_page', 20))))
+    except ValueError:
+        return jsonify({'error': 'page and per_page must be integers'}), 400
+
+    waste_type = request.args.get('waste_type', '').strip().lower()
+    status = request.args.get('status', '').strip().lower()
+    if len(waste_type) > 50:
+        return jsonify({'error': 'waste_type must be at most 50 characters'}), 400
+    if status and status not in ('pending', 'processed', 'sorted'):
+        return jsonify({'error': 'Invalid status'}), 400
+
+    query = WasteRecord.query
+    if waste_type:
+        query = query.filter(WasteRecord.waste_type.icontains(waste_type, autoescape=True, escape='\\'))
+    if status:
+        query = query.filter(db.func.lower(WasteRecord.status) == status)
+
+    records = query.order_by(
+        WasteRecord.timestamp.desc(), WasteRecord.id.desc()
+    ).paginate(page=page, per_page=per_page, error_out=False)
+    return jsonify({
+        'total': records.total,
+        'pages': records.pages,
+        'current_page': page,
+        'records': [r.to_dict() for r in records.items]
+    }), 200
 
 
-@app.route('/api/records/<int:record_id>', methods=['GET'])
+@api.route('/api/records/<int:record_id>', methods=['GET'])
 def get_record(record_id):
     """Get specific waste record"""
-    try:
-        record = WasteRecord.query.get_or_404(record_id)
-        return jsonify(record.to_dict()), 200
-    except Exception as e:
-        return jsonify({'error': 'Record not found'}), 404
+    record = db.get_or_404(WasteRecord, record_id)
+    return jsonify(record.to_dict()), 200
 
 
-@app.route('/api/records/<int:record_id>/status', methods=['PUT'])
+@api.route('/api/records/<int:record_id>/status', methods=['PUT'])
 def update_record_status(record_id):
     """Update waste record status"""
-    try:
-        record = WasteRecord.query.get_or_404(record_id)
-        data = request.get_json()
-        
-        if 'status' in data:
-            record.status = data['status']
-            db.session.commit()
-        
-        return jsonify(record.to_dict()), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    record = db.get_or_404(WasteRecord, record_id)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('status') not in ('pending', 'processed', 'sorted'):
+        return jsonify({'error': 'Invalid status'}), 400
+
+    record.status = data['status']
+    db.session.commit()
+    return jsonify(record.to_dict()), 200
 
 
-@app.route('/api/categories', methods=['GET'])
+@api.route('/api/categories', methods=['GET'])
 def get_categories():
     """Get all waste categories"""
-    try:
-        categories = WasteCategory.query.all()
-        return jsonify([c.to_dict() for c in categories]), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    categories = WasteCategory.query.all()
+    return jsonify([c.to_dict() for c in categories]), 200
 
 
-@app.route('/api/categories', methods=['POST'])
+@api.route('/api/categories', methods=['POST'])
 def create_category():
     """Create new waste category"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected a JSON object'}), 400
+
+    name = data.get('name')
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 50:
+        return jsonify({'error': 'Name must be 1 to 50 characters'}), 400
+    description = data.get('description')
+    if description is not None and (not isinstance(description, str) or len(description) > 200):
+        return jsonify({'error': 'Description must be a string of at most 200 characters'}), 400
+    color = data.get('color', '#808080')
+    if not isinstance(color, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+        return jsonify({'error': 'Color must be a hex value like #808080'}), 400
+    capacity = data.get('bin_capacity')
+    if capacity is not None:
+        if isinstance(capacity, bool) or not isinstance(capacity, (int, float)):
+            return jsonify({'error': 'Bin capacity must be a number or null'}), 400
+        try:
+            capacity = nonnegative_float(capacity)
+        except (ValueError, OverflowError):
+            return jsonify({'error': 'Bin capacity must be a finite non-negative number'}), 400
+
+    category = WasteCategory(
+        name=name.strip(), description=description, color=color, bin_capacity=capacity
+    )
     try:
-        data = request.get_json()
-        
-        category = WasteCategory(
-            name=data['name'],
-            description=data.get('description'),
-            color=data.get('color', '#808080'),
-            bin_capacity=data.get('bin_capacity')
-        )
-        
         db.session.add(category)
         db.session.commit()
-        
-        return jsonify(category.to_dict()), 201
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'error': 'Category already exists'}), 409
+    return jsonify(category.to_dict()), 201
 
 
-@app.route('/api/statistics', methods=['GET'])
+@api.route('/api/statistics', methods=['GET'])
 def get_statistics():
     """Get system statistics"""
-    try:
-        stats = SystemStats.query.order_by(SystemStats.timestamp.desc()).first()
-        
-        if not stats:
-            return jsonify({'error': 'No statistics available'}), 404
-        
-        return jsonify(stats.to_dict()), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    stats = latest_statistics() or SystemStats.empty()
+    return jsonify(stats.to_dict()), 200
 
 
-@app.route('/api/statistics/history', methods=['GET'])
+@api.route('/api/statistics/history', methods=['GET'])
 def get_statistics_history():
-    """Get statistics history"""
+    """Get cumulative statistics for the requested UTC calendar days."""
     try:
-        days = request.args.get('days', 7, type=int)
-        stats = SystemStats.query.order_by(SystemStats.timestamp.desc()).limit(days).all()
-        
-        return jsonify([s.to_dict() for s in reversed(stats)]), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        days = min(365, max(1, int(request.args.get('days', 7))))
+    except ValueError:
+        return jsonify({'error': 'days must be an integer'}), 400
+
+    midnight = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = midnight - timedelta(days=days - 1)
+    stats = SystemStats.query.filter(SystemStats.timestamp >= cutoff).order_by(
+        SystemStats.timestamp.asc(), SystemStats.id.asc()
+    ).all()
+    return jsonify([s.to_dict() for s in stats]), 200
 
 
-@app.route('/api/waste-by-type', methods=['GET'])
+@api.route('/api/waste-by-type', methods=['GET'])
 def get_waste_by_type():
     """Get waste count by type"""
-    try:
-        results = db.session.query(
-            WasteRecord.waste_type,
-            db.func.count(WasteRecord.id).label('count')
-        ).group_by(WasteRecord.waste_type).all()
-        
-        return jsonify({
-            'data': [{'type': r[0], 'count': r[1]} for r in results]
-        }), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    results = db.session.query(
+        WasteRecord.waste_type,
+        db.func.count(WasteRecord.id).label('count')
+    ).group_by(WasteRecord.waste_type).all()
+
+    return jsonify({
+        'data': [{'type': r[0], 'count': r[1]} for r in results]
+    }), 200
 
 
 # Helper functions
@@ -340,43 +421,48 @@ def get_sorting_recommendations(waste_type):
     return recommendations.get(waste_type.lower(), recommendations['other'])
 
 
-def update_statistics(waste_type):
-    """Update system statistics"""
-    stats = SystemStats.query.order_by(SystemStats.timestamp.desc()).first()
-    
-    if not stats:
-        stats = SystemStats()
-    
-    # Update counts based on waste type
-    waste_type_lower = waste_type.lower()
-    if waste_type_lower == 'organic':
-        stats.organic_count += 1
-    elif waste_type_lower == 'plastic':
-        stats.plastic_count += 1
-    elif waste_type_lower == 'metal':
-        stats.metal_count += 1
-    elif waste_type_lower == 'paper':
-        stats.paper_count += 1
-    elif waste_type_lower == 'glass':
-        stats.glass_count += 1
+def latest_statistics():
+    return SystemStats.query.order_by(
+        SystemStats.timestamp.desc(), SystemStats.id.desc()
+    ).first()
+
+
+def update_statistics(waste_type, commit=True):
+    """Keep one cumulative snapshot per UTC day."""
+    latest = latest_statistics()
+    now = utc_now()
+    if latest and latest.timestamp.date() == now.date():
+        stats = latest
     else:
-        stats.other_count += 1
-    
-    stats.total_waste_processed = (
-        stats.organic_count + stats.plastic_count + stats.metal_count +
-        stats.paper_count + stats.glass_count + stats.other_count
+        stats = SystemStats.empty()
+        if latest:
+            for category in WasteClassifier.CATEGORIES:
+                field = f'{category}_count'
+                setattr(stats, field, getattr(latest, field) or 0)
+
+    stats.timestamp = now
+    category = waste_type.lower()
+    if category not in WasteClassifier.CATEGORIES:
+        category = 'other'
+    field = f'{category}_count'
+    setattr(stats, field, (getattr(stats, field) or 0) + 1)
+    stats.total_waste_processed = sum(
+        int(getattr(stats, f'{category}_count') or 0)
+        for category in WasteClassifier.CATEGORIES
     )
-    
     db.session.add(stats)
-    db.session.commit()
+    if commit:
+        db.session.commit()
 
 
-# Initialize database tables
-with app.app_context():
-    db.create_all()
-    
-    # Add default categories if they don't exist
-    if WasteCategory.query.count() == 0:
+def init_db(app):
+    """Prepare storage only after the app's configuration is final."""
+    os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+    with app.app_context():
+        db.create_all()
+        if WasteCategory.query.count() != 0:
+            return
+
         default_categories = [
             WasteCategory(name='Organic', description='Food and biodegradable waste', color='#228B22', bin_capacity=50),
             WasteCategory(name='Plastic', description='Plastic materials and containers', color='#FFD700', bin_capacity=50),
@@ -389,5 +475,37 @@ with app.app_context():
         db.session.commit()
 
 
+def create_app(test_config=None):
+    load_dotenv(BACKEND_DIR.parent / '.env')
+    app = Flask(__name__, instance_path=str(BACKEND_DIR / 'instance'))
+    app.config.from_mapping(
+        SQLALCHEMY_DATABASE_URI=os.getenv('DATABASE_URL') or 'sqlite:///waste_sorting.db',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        UPLOAD_FOLDER=os.getenv('UPLOAD_FOLDER') or str(BACKEND_DIR / 'uploads'),
+        MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+        CORS_ORIGINS=os.getenv('CORS_ORIGINS', '*'),
+    )
+    if test_config is not None:
+        app.config.update(test_config)
+
+    origins = app.config['CORS_ORIGINS']
+    if isinstance(origins, str) and origins != '*':
+        app.config['CORS_ORIGINS'] = [s.strip() for s in origins.split(',') if s.strip()]
+
+    CORS(app, resources={r"/api/*": {"origins": app.config['CORS_ORIGINS']}})
+    db.init_app(app)
+    app.register_blueprint(api)
+    init_db(app)
+    return app
+
+
+# Defer the default app's storage setup when callers import the factory for tests.
+app = LocalProxy(cache(create_app))
+
+
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    application = create_app()
+    host = os.getenv('HOST', '0.0.0.0')
+    port = int(os.getenv('PORT', '5000'))
+    debug = os.getenv('FLASK_DEBUG', '').strip().lower() in {'1', 'true', 'yes'}
+    application.run(host=host, port=port, debug=debug)

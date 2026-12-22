@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, AlertCircle, CheckCircle } from 'lucide-react';
+import { Menu } from 'lucide-react';
 
 function Header({ apiHealthy, onMenuClick }) {
   return (

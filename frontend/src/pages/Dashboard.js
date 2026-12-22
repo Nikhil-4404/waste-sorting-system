@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { apiUrl } from '../config/api';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 
 function Dashboard() {
@@ -9,14 +10,18 @@ function Dashboard() {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    let controller;
     const fetchDashboardData = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       try {
         setLoading(true);
         setError(null);
 
         const [statsRes, wasteRes] = await Promise.all([
-          fetch('http://localhost:5000/api/statistics'),
-          fetch('http://localhost:5000/api/waste-by-type')
+          fetch(apiUrl('/api/statistics'), { signal }),
+          fetch(apiUrl('/api/waste-by-type'), { signal })
         ]);
 
         if (!statsRes.ok) throw new Error('Failed to fetch statistics');
@@ -25,19 +30,24 @@ function Dashboard() {
         const statsData = await statsRes.json();
         const wasteData = await wasteRes.json();
 
+        if (signal.aborted) return;
         setStats(statsData);
         setWasteByType(wasteData.data || []);
       } catch (error) {
+        if (signal.aborted || error.name === 'AbortError') return;
         console.error('Error fetching dashboard data:', error);
         setError(error.message);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     fetchDashboardData();
     const interval = setInterval(fetchDashboardData, 30000); // Refresh every 30s
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
   }, []);
 
   const COLORS = {
@@ -45,7 +55,7 @@ function Dashboard() {
     'plastic': '#FFD700',
     'metal': '#FFA500',
     'paper': '#4169E1',
-    'glass': '#E0FFFF',
+    'glass': '#0284c7',
     'other': '#808080'
   };
 

@@ -1,156 +1,86 @@
 @echo off
-REM Smart Waste Sorting System - Startup Script for Windows
-REM This script starts both backend and frontend services
+setlocal
+cd /d "%~dp0" || exit /b 1
+echo Smart Waste Sorting System - Startup
 
-echo.
-echo 🗑️  Smart Waste Sorting System - Startup
-echo ========================================
-echo.
+if "%~1"=="" goto start
+if "%~1"=="setup" goto setup
+if "%~1"=="start" goto start
+if "%~1"=="backend" goto backend
+if "%~1"=="frontend" goto frontend
+if "%~1"=="docker" goto docker
+echo Usage: %~nx0 {setup^|start^|backend^|frontend^|docker}
+exit /b 1
 
-REM Check if running in Docker
-if exist "/.dockerenv" (
-    echo Running inside Docker container
-    set DOCKER_MODE=true
-) else (
-    echo Running locally
-    set DOCKER_MODE=false
+:setup_backend
+if not exist "backend\requirements.txt" (
+    echo Error: backend\requirements.txt not found. 1>&2
+    exit /b 1
 )
-
-REM Check Python version
-echo Checking Python version...
-python --version
-
-REM Check Node version
-echo Checking Node version...
-node --version
-npm --version
-
-REM Function to setup backend
-setlocal enabledelayedexpansion
-
-if "%1"=="setup" (
-    echo Setting up Smart Waste Sorting System...
-    
-    echo Setting up Backend...
-    if not exist "backend" (
-        echo Error: backend directory not found
+if not exist "backend\venv\Scripts\python.exe" (
+    echo Creating virtual environment...
+    python -m venv backend\venv
+    if errorlevel 1 (
+        echo Error: failed to create backend\venv. 1>&2
         exit /b 1
     )
-    
-    cd backend
-    
-    REM Create virtual environment if not exists
-    if not exist "venv" (
-        echo Creating virtual environment...
-        python -m venv venv
+)
+echo Installing Python dependencies...
+"backend\venv\Scripts\python.exe" -m pip install -r backend\requirements.txt
+if errorlevel 1 (
+    echo Error: pip install failed. 1>&2
+    exit /b 1
+)
+if not exist "backend\uploads\" (
+    mkdir "backend\uploads" || exit /b 1
+)
+exit /b 0
+
+:setup_frontend
+if not exist "frontend\package.json" (
+    echo Error: frontend\package.json not found. 1>&2
+    exit /b 1
+)
+if not exist "frontend\node_modules\" (
+    echo Installing Node dependencies...
+    call npm --prefix frontend install
+    if errorlevel 1 (
+        echo Error: npm install failed. 1>&2
+        exit /b 1
     )
-    
-    REM Activate virtual environment
-    call venv\Scripts\activate.bat
-    
-    REM Install requirements
-    echo Installing Python dependencies...
-    pip install -r requirements.txt
-    
-    REM Create uploads directory
-    if not exist "uploads" mkdir uploads
-    
-    cd ..
-    
-    echo Setting up Frontend...
-    cd frontend
-    
-    REM Install npm dependencies
-    if not exist "node_modules" (
-        echo Installing Node dependencies...
-        call npm install
-    )
-    
-    cd ..
-    
-    echo Setup complete!
-    exit /b 0
 )
+exit /b 0
 
-if "%1"=="start" (
-    echo Starting Smart Waste Sorting System...
-    
-    REM Setup first
-    call %0 setup
-    
-    REM Start backend
-    echo Starting Backend on http://localhost:5000
-    start "Smart Waste Backend" cmd /k "cd backend && venv\Scripts\activate.bat && python app.py"
-    
-    timeout /t 2 /nobreak
-    
-    REM Start frontend
-    echo Starting Frontend on http://localhost:3000
-    start "Smart Waste Frontend" cmd /k "cd frontend && npm start"
-    
-    echo.
-    echo 📱 Access the application:
-    echo    Frontend:  http://localhost:3000
-    echo    Backend:   http://localhost:5000
-    echo    API Docs:  http://localhost:5000/api/health
-    echo.
-    exit /b 0
+:setup
+call :setup_backend || exit /b 1
+call :setup_frontend || exit /b 1
+echo Setup complete!
+exit /b 0
+
+:start
+call :setup || exit /b 1
+start "Smart Waste Backend" "backend\venv\Scripts\python.exe" -m backend.app || exit /b 1
+start "Smart Waste Frontend" /d "frontend" cmd /k "npm start" || exit /b 1
+echo Frontend:     http://localhost:3000
+echo Backend:      http://localhost:5000
+echo Health Check: http://localhost:5000/api/health
+exit /b 0
+
+:backend
+call :setup_backend || exit /b 1
+"backend\venv\Scripts\python.exe" -m backend.app
+exit /b %errorlevel%
+
+:frontend
+call :setup_frontend || exit /b 1
+call npm --prefix frontend start
+exit /b %errorlevel%
+
+:docker
+call docker compose version >nul 2>&1
+if errorlevel 1 (
+    call docker-compose up --build
+) else (
+    call docker compose up --build
 )
-
-if "%1"=="backend" (
-    echo Starting only Backend...
-    
-    cd backend
-    
-    REM Create virtual environment if not exists
-    if not exist "venv" (
-        echo Creating virtual environment...
-        python -m venv venv
-    )
-    
-    call venv\Scripts\activate.bat
-    pip install -r requirements.txt
-    mkdir uploads
-    
-    echo Starting Backend on http://localhost:5000
-    python app.py
-    exit /b 0
-)
-
-if "%1"=="frontend" (
-    echo Starting only Frontend...
-    
-    cd frontend
-    
-    if not exist "node_modules" (
-        echo Installing Node dependencies...
-        call npm install
-    )
-    
-    echo Starting Frontend on http://localhost:3000
-    call npm start
-    exit /b 0
-)
-
-if "%1"=="docker" (
-    echo Starting with Docker Compose...
-    docker-compose up --build
-    exit /b 0
-)
-
-REM Default: start both
-if "%1%"=="" (
-    call %0 start
-    exit /b 0
-)
-
-REM Unknown command
-echo Usage: %0 {setup^|start^|backend^|frontend^|docker}
-echo.
-echo Commands:
-echo   setup     - Setup dependencies only
-echo   start     - Start both backend and frontend
-echo   backend   - Start only backend server
-echo   frontend  - Start only frontend server
-echo   docker    - Start using Docker Compose
-exit /b 1
+exit /b %errorlevel%

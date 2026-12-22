@@ -1,10 +1,10 @@
 # Smart Waste Sorting System
 
-A full-stack intelligent waste classification and sorting system using machine learning and computer vision. The system automatically detects waste types and provides real-time recommendations for proper waste disposal.
+The system uses computer vision to classify waste images, recommend disposal methods and track sorting records.
 
 ## 🌟 Features
 
-- **AI-Powered Classification**: Automatically classifies waste into 6 categories using image recognition
+- **Image Classification**: Automatically classifies waste into 6 categories using image recognition
   - Organic (biodegradable)
   - Plastic
   - Metal
@@ -32,7 +32,7 @@ waste-sorting-system/
 │   │   ├── pages/       # Page components
 │   │   └── App.js       # Main app component
 │   └── package.json     # Node dependencies
-├── ml_model/            # Machine learning classifier
+├── ml_model/            # Heuristic classifier
 │   └── classifier.py    # Waste classification model
 ├── docker-compose.yml   # Docker orchestration
 └── README.md
@@ -41,17 +41,14 @@ waste-sorting-system/
 ## 🚀 Quick Start
 
 ### Prerequisites
-- Docker & Docker Compose (Recommended)
-- Or: Python 3.9+, Node.js 18+, and npm
+- Local setup requires Python 3.12+ (tested locally on Python 3.14), Node.js 18+ and npm.
+- Docker setup requires Docker with Docker Compose v2. The backend uses `python:3.12-slim`.
 
 ### Option 1: Using Docker (Recommended)
 
 ```bash
-# Clone the repository
-cd /workspaces/waste-sorting-system
-
-# Start services with Docker Compose
-docker-compose up --build
+# Run from the repository root
+docker compose up --build
 
 # Access the application
 # Frontend: http://localhost:3000
@@ -73,20 +70,16 @@ start.bat
 
 #### Backend Setup
 ```bash
-cd backend
-
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Run the server
-python app.py
-
-# Backend will start on http://localhost:5000
+# From the repository root
+python -m venv backend/.venv
+source backend/.venv/bin/activate  # PowerShell: .\backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt
+python -m backend.app
 ```
+
+The API runs at http://localhost:5000. Direct startup with `python backend/app.py` also works because the script resolves the `ml_model` import from the repository root.
+
+`backend/requirements.txt` contains only runtime dependencies. The optional legacy pins in `backend/requirements-ml.txt` require a separate environment. TensorFlow 2.15 supports Python 3.9-3.11 and is unused by the runtime classifier.
 
 #### Frontend Setup
 ```bash
@@ -100,6 +93,39 @@ npm start
 
 # Frontend will open at http://localhost:3000
 ```
+
+### Environment variables
+
+For local setup, copy `.env.example` to `.env` at the repository root for Flask. Set the React variable in the shell or `frontend/.env` before starting or building the frontend.
+
+| Variable | Local default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | `sqlite:///waste_sorting.db` | SQLAlchemy database URL |
+| `UPLOAD_FOLDER` | `backend/uploads` | Directory for uploaded images |
+| `CORS_ORIGINS` | `*` | Allowed API origins, comma-separated |
+| `HOST` | `0.0.0.0` | Flask bind address |
+| `PORT` | `5000` | Flask port |
+| `FLASK_DEBUG` | `0` (disabled) | Enable debug mode with `1`, `true` or `yes` |
+| `REACT_APP_API_URL` | `http://localhost:5000` | Browser-accessible backend URL without `/api` |
+
+## Testing
+
+Run backend and ML tests from the repository root on Windows.
+
+```powershell
+backend\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+With the virtual environment active, use `python -m unittest discover -s tests -v`.
+
+Run the frontend build and tests from `frontend/` in Bash.
+
+```bash
+CI=true npm run build
+CI=true npm test -- --watchAll=false
+```
+
+In PowerShell, set `$env:CI = "true"` first and run both npm commands without the `CI=true` prefix.
 
 ## 📖 API Documentation
 
@@ -117,7 +143,7 @@ curl -X POST http://localhost:5000/api/classify \
 
 **Get records:**
 ```bash
-curl http://localhost:5000/api/records?page=1&per_page=20
+curl "http://localhost:5000/api/records?page=1&per_page=20"
 ```
 
 **Get statistics:**
@@ -160,11 +186,7 @@ curl http://localhost:5000/api/statistics
 
 ## 🤖 ML Model Details
 
-The waste classifier uses color and texture analysis with the following features:
-- Hue, saturation, and value extraction from images
-- Texture variance calculation using Laplacian
-- Edge density detection using Canny edge detection
-- Heuristic classification based on color and texture patterns
+The runtime classifier uses deterministic OpenCV and NumPy heuristics. It resizes each image to 224 x 224 pixels and scores categories using HSV color (OpenCV hue 0..179), Laplacian variance for texture and Canny edge density. Confidence is a heuristic score. No pre-trained deep learning model is loaded.
 
 ### Supported Categories
 - **Organic**: Green/brown tones, rough texture
@@ -222,13 +244,13 @@ PORT=3001 npm start
 
 **API connection errors:**
 - Ensure backend is running on http://localhost:5000
-- Check CORS settings in backend/app.py
+- Check `CORS_ORIGINS` and `REACT_APP_API_URL`
 - Verify firewall settings
 
 ### Docker Issues
 ```bash
-docker-compose logs -f
-docker-compose down && docker-compose up --build
+docker compose logs -f
+docker compose down && docker compose up --build
 ```
 
 ## 📁 Project Structure
@@ -256,11 +278,11 @@ See [STRUCTURE.md](STRUCTURE.md) for detailed project structure documentation.
 ### Production Build
 ```bash
 # Frontend
-cd frontend && npm run build
+(cd frontend && npm run build)
 
 # Backend with production server
 pip install gunicorn
-gunicorn -w 4 -b 0.0.0.0:5000 app:app
+gunicorn -w 4 -b 0.0.0.0:5000 backend.app:app
 ```
 
 ### Cloud Platforms
